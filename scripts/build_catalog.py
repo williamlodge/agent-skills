@@ -11,6 +11,7 @@ import yaml
 REPO = Path(__file__).resolve().parents[1]
 ROOT = REPO / "all-skills"
 DOCS = REPO / "docs"
+INVENTORY = REPO / "inventory"
 REPO_URL = "https://github.com/williamlodge/agent-skills"
 RAW_URL = "https://raw.githubusercontent.com/williamlodge/agent-skills/main"
 PLATFORMS = ("shared-agents", "claude", "kimi")
@@ -51,8 +52,92 @@ def platform_rank(platform: str) -> int:
     return PLATFORMS.index(platform) if platform in PLATFORMS else len(PLATFORMS)
 
 
+def test_key(entry: dict) -> tuple:
+    return (entry.get("group"), entry.get("skill"))
+
+
+def build_inventory() -> dict | None:
+    """Render inventory/README.md from discovery files and the test log.
+
+    Discovery and testing stay separate: a skill counts as tested only when
+    tests.json holds an entry for its group and name.
+    """
+    discovered = sorted((INVENTORY / "discovered").glob("*.json")) if INVENTORY.is_dir() else []
+    if not discovered:
+        return None
+    tests_path = INVENTORY / "tests.json"
+    tests = json.loads(tests_path.read_text(encoding="utf-8")).get("tests", []) if tests_path.exists() else []
+    tested = defaultdict(list)
+    for entry in tests:
+        tested[test_key(entry)].append(entry)
+
+    sections, sources, total = [], [], 0
+    for path in discovered:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        agent = data.get("agent", path.stem)
+        for group in data["groups"]:
+            skills = group["skills"]
+            total += len(skills)
+            sources.append({
+                "agent": agent,
+                "id": group["id"],
+                "name": group["name"],
+                "kind": group["kind"],
+                "location": group["location"],
+                "version": group.get("version") or "unknown",
+                "enabled": group.get("enabled") or "unknown",
+                "skill_count": len(skills),
+            })
+            source = group.get("source_url")
+            facts = [
+                f"- **Status:** {group['status']} ({agent}, {group['discovered_on']})",
+                f"- **Location type:** {group['location']}",
+                f"- **Publisher:** {group.get('publisher') or 'unknown'}",
+                f"- **Source:** {f'<{source}>' if source else 'unknown'}",
+                f"- **Version:** {group.get('version') or 'unknown'}",
+                f"- **Enabled:** {group.get('enabled') or 'unknown'}",
+                f"- **License:** {group.get('license') or 'unknown'}",
+            ]
+            for extra, label in (("catalog_revision", "Catalog revision"), ("git_commit", "Git commit"), ("marketplace", "Marketplace")):
+                if group.get(extra):
+                    facts.append(f"- **{label}:** {group[extra]}")
+            rows = ["| Skill | Tested |", "|---|---|"]
+            for skill in skills:
+                runs = tested.get((group["id"], skill), [])
+                status = "; ".join(
+                    f"{r.get('result', 'unknown')} on {r.get('agent', '?')} / {r.get('model', '?')} ({r.get('date', '?')})" for r in runs
+                ) or "unknown"
+                rows.append(f"| {clean_description(skill)} | {clean_description(status)} |")
+            sections.append(
+                f"### {group['name']}\n\n<a id=\"{group['id']}\"></a>\n\n" + "\n".join(facts)
+                + f"\n\n<details><summary>{len(skills)} skills</summary>\n\n" + "\n".join(rows) + "\n\n</details>"
+            )
+
+    toc = ["| Source | Location type | Version | Enabled | Skills |", "|---|---|---|---|---|"]
+    for s in sources:
+        toc.append(
+            f"| [{clean_description(s['name'])}](#{s['id']}) | {s['location']} | {clean_description(s['version'])} "
+            f"| {clean_description(s['enabled'])} | {s['skill_count']} |"
+        )
+    tested_count = sum(1 for key in tested)
+    stats = (
+        f"**{total} skills found in {len(sources)} sources · {tested_count} with a recorded test.**"
+    )
+    page = (INVENTORY / "README.template.md").read_text(encoding="utf-8")
+    page = page.replace("{{INVENTORY_STATS}}", stats).replace(
+        "{{INVENTORY}}", "## Sources\n\n" + "\n".join(toc) + "\n\n## Skills by source\n\n" + "\n\n".join(sections)
+    )
+    (INVENTORY / "README.md").write_text(page, encoding="utf-8")
+    print(f"Inventoried {total} found skills across {len(sources)} sources; {tested_count} tested.")
+    return {"found_skills": total, "tested_skills": tested_count, "sources": sources}
+
+
 def main() -> None:
+    inventory = build_inventory()
     if not ROOT.is_dir():
+        if inventory is not None:
+            print("No all-skills directory yet; skipped the library catalog.")
+            return
         raise SystemExit("No all-skills directory found; import an archive first.")
 
     copies = [read_skill(path) for path in ROOT.rglob("SKILL.md")]
@@ -121,6 +206,8 @@ def main() -> None:
         "file_count": len(all_files),
         "skills": skills,
     }
+    if inventory is not None:
+        manifest["inventory"] = inventory
     (REPO / "manifest.json").write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
