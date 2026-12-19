@@ -2,7 +2,7 @@
 
 A public, searchable skill library for William's AI agents, devices, and anyone else who wants to browse or reuse them.
 
-**[Open the visual catalog](https://williamlodge.github.io/agent-skills/)** · **[Machine-readable manifest](manifest.json)**
+**[Open the visual catalog](https://williamlodge.github.io/agent-skills/)** · **[Machine-readable manifest](manifest.json)** · **[Installed-skill inventory](inventory/README.md)**
 
 {{STATS}}
 
